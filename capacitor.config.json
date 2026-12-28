@@ -1,0 +1,19 @@
+{
+  "appId": "dz.ainelmelh.souk",
+  "appName": "سوق عين الملح",
+  "webDir": "public",
+  "server": {
+    "url": "https://YOUR-DEPLOYED-DOMAIN.example",
+    "cleartext": false
+  },
+  "android": {
+    "backgroundColor": "#0F5132",
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "backgroundColor": "#0F5132",
+      "launchShowDuration": 1200
+    }
+  }
+}

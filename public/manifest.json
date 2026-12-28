@@ -1,0 +1,26 @@
+{
+  "name": "سوق عين الملح – Souk Ain El Melh",
+  "short_name": "سوق عين الملح",
+  "description": "السوق المحلي لبيع وشراء الأغراض المستعملة في بلدية عين الملح، ولاية المسيلة، الجزائر",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F5F7F5",
+  "theme_color": "#0F5132",
+  "icons": [
+    {
+      "src": "/assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
