@@ -19,6 +19,9 @@ function loadEnvFile() {
 loadEnvFile();
 
 const ROOT_DIR = path.join(__dirname, '..');
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
+const SUPABASE_SERVICE_ROLE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+const SUPABASE_BUCKET = (process.env.SUPABASE_BUCKET || 'souq-uploads').trim();
 
 module.exports = {
   ROOT_DIR,
@@ -38,6 +41,10 @@ module.exports = {
   COOKIE_SECURE: process.env.COOKIE_SECURE === 'true',
   SESSION_TTL_DAYS: 30,
   COOKIE_NAME: 'souq_session',
+  SUPABASE_URL,
+  SUPABASE_SERVICE_ROLE_KEY,
+  SUPABASE_BUCKET,
+  USE_SUPABASE: Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY),
   ADMIN_BOOTSTRAP: {
     name: process.env.ADMIN_NAME || '',
     identifier: process.env.ADMIN_IDENTIFIER || '',

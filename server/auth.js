@@ -1,6 +1,6 @@
 const crypto = require('node:crypto');
 const config = require('./config');
-const { getDb } = require('./db');
+const repo = require('./repo');
 const { httpError } = require('./validation');
 
 function hashPassword(password, salt = null) {
@@ -21,25 +21,21 @@ function sha256(str) {
   return crypto.createHash('sha256').update(str).digest('hex');
 }
 
-function createSession(userId) {
-  const db = getDb();
+async function createSession(userId) {
   const rawToken = crypto.randomBytes(32).toString('hex');
   const tokenHash = sha256(rawToken);
   const expiresAt = new Date(Date.now() + config.SESSION_TTL_DAYS * 24 * 60 * 60 * 1000).toISOString();
-  db.prepare(`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)`)
-    .run(tokenHash, userId, expiresAt);
+  await repo.createSession(tokenHash, userId, expiresAt);
   return { token: rawToken, expiresAt };
 }
 
-function destroySession(rawToken) {
+async function destroySession(rawToken) {
   if (!rawToken) return;
-  const db = getDb();
-  db.prepare(`DELETE FROM sessions WHERE token_hash = ?`).run(sha256(rawToken));
+  await repo.deleteSession(sha256(rawToken));
 }
 
-function destroyAllUserSessions(userId) {
-  const db = getDb();
-  db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(userId);
+async function destroyAllUserSessions(userId) {
+  await repo.deleteUserSessions(userId);
 }
 
 function parseCookies(header) {
@@ -48,43 +44,27 @@ function parseCookies(header) {
   for (const part of header.split(';')) {
     const idx = part.indexOf('=');
     if (idx === -1) continue;
-    const key = part.slice(0, idx).trim();
-    const val = part.slice(idx + 1).trim();
-    result[key] = decodeURIComponent(val);
+    result[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
   }
   return result;
 }
 
 function extractToken(req) {
   const auth = req.headers.authorization;
-  if (auth && auth.startsWith('Bearer ')) {
-    return auth.slice(7).trim();
-  }
+  if (auth && auth.startsWith('Bearer ')) return auth.slice(7).trim();
   const cookies = parseCookies(req.headers.cookie);
   return cookies[config.COOKIE_NAME] || null;
 }
 
 function setSessionCookie(res, token) {
   const maxAge = config.SESSION_TTL_DAYS * 24 * 60 * 60;
-  const parts = [
-    `${config.COOKIE_NAME}=${encodeURIComponent(token)}`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Lax',
-    `Max-Age=${maxAge}`
-  ];
+  const parts = [`${config.COOKIE_NAME}=${encodeURIComponent(token)}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${maxAge}`];
   if (config.COOKIE_SECURE) parts.push('Secure');
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
 function clearSessionCookie(res) {
-  const parts = [
-    `${config.COOKIE_NAME}=`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Lax',
-    'Max-Age=0'
-  ];
+  const parts = [`${config.COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
   if (config.COOKIE_SECURE) parts.push('Secure');
   res.setHeader('Set-Cookie', parts.join('; '));
 }
@@ -115,58 +95,53 @@ function sanitizeUser(row, includePrivate = false) {
   return base;
 }
 
-function getAuthUser(req) {
+async function getAuthUser(req) {
   const token = extractToken(req);
   if (!token) return null;
-  const db = getDb();
-  const row = db.prepare(`
-    SELECT u.*, s.expires_at, s.token_hash
-    FROM sessions s
-    JOIN users u ON u.id = s.user_id
-    WHERE s.token_hash = ?
-  `).get(sha256(token));
+  const row = await repo.getSessionWithUser(sha256(token));
   if (!row) return null;
   if (new Date(row.expires_at).getTime() < Date.now()) {
-    db.prepare(`DELETE FROM sessions WHERE token_hash = ?`).run(row.token_hash);
+    await repo.deleteSession(row.token_hash);
     return null;
   }
   if (row.is_banned) return null;
   return { user: row, token };
 }
 
-function requireAuth(req) {
-  const auth = getAuthUser(req);
+async function requireAuth(req) {
+  const auth = await getAuthUser(req);
   if (!auth) throw httpError(401, 'يرجى تسجيل الدخول للمتابعة');
   return auth.user;
 }
 
-function requireAdmin(req) {
-  const user = requireAuth(req);
+async function requireAdmin(req) {
+  const user = await requireAuth(req);
   if (user.role !== 'admin') throw httpError(403, 'هذه الصفحة مخصصة لإدارة التطبيق فقط');
   return user;
 }
 
-function ensureAdminFromEnv() {
+async function ensureAdminFromEnv() {
   const { name, identifier, password } = config.ADMIN_BOOTSTRAP;
   if (!identifier || !password) return;
   const { detectIdentifierType } = require('./validation');
-  const { uid } = require('./db');
   const det = detectIdentifierType(identifier);
   if (!det.type || password.length < 8) return;
-  const db = getDb();
   const col = det.type === 'email' ? 'email' : 'phone';
-  const existing = db.prepare(`SELECT id, role FROM users WHERE ${col} = ?`).get(det.value);
+  const existing = await repo.getUserByIdentifier(col, det.value);
   if (existing) {
-    if (existing.role !== 'admin') {
-      db.prepare(`UPDATE users SET role = 'admin' WHERE id = ?`).run(existing.id);
-    }
+    if (existing.role !== 'admin') await repo.updateUser(existing.id, { role: 'admin' });
     return;
   }
   const { hash, salt } = hashPassword(password);
-  db.prepare(`
-    INSERT INTO users (id, name, ${col}, password_hash, password_salt, role, region)
-    VALUES (?, ?, ?, ?, ?, 'admin', 'عين الملح - وسط المدينة')
-  `).run(uid('usr'), name || 'مدير سوق عين الملح', det.value, hash, salt);
+  await repo.createUser({
+    id: repo.uid('usr'),
+    name: name || 'مدير سوق عين الملح',
+    [col]: det.value,
+    password_hash: hash,
+    password_salt: salt,
+    role: 'admin',
+    region: 'عين الملح - وسط المدينة'
+  });
   console.log('[ADMIN] Initial admin account created from environment variables.');
 }
 

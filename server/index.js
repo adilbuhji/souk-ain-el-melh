@@ -2,7 +2,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const config = require('./config');
-const { getDb } = require('./db');
+const repo = require('./repo');
 const { ensureUploadsDir } = require('./uploads');
 const { getAuthUser, ensureAdminFromEnv } = require('./auth');
 const { addClient } = require('./realtime');
@@ -46,7 +46,7 @@ function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
-    const limit = 25 * 1024 * 1024; // Allow multi-image compressed base64 uploads
+    const limit = 25 * 1024 * 1024;
     req.on('data', chunk => {
       total += chunk.length;
       if (total > limit) {
@@ -91,99 +91,103 @@ function serveStaticFile(res, baseDir, relPath) {
   return true;
 }
 
-// Initialize database and optional admin bootstrap
-getDb();
-ensureUploadsDir();
-ensureAdminFromEnv();
-
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-  const pathname = url.pathname;
-  const method = req.method || 'GET';
-  const clientIp = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'local').toString().split(',')[0].trim();
-
-  // Security headers
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-
-  // Uploaded files
-  if (pathname.startsWith('/uploads/')) {
-    const rel = pathname.slice('/uploads/'.length);
-    if (!serveStaticFile(res, config.UPLOADS_DIR, rel)) {
-      res.writeHead(404);
-      res.end('Not found');
-    }
-    return;
+async function boot() {
+  repo.init();
+  ensureUploadsDir();
+  try {
+    await ensureAdminFromEnv();
+  } catch (err) {
+    console.error('[ADMIN BOOTSTRAP WARNING]', err.message);
   }
 
-  // Real-time Server-Sent Events stream
-  if (method === 'GET' && pathname === '/api/events') {
-    const auth = getAuthUser(req);
-    if (!auth) {
-      res.writeHead(401);
-      res.end('Unauthorized');
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const pathname = url.pathname;
+    const method = req.method || 'GET';
+    const clientIp = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'local').toString().split(',')[0].trim();
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+    // Local uploads fallback (when not using Supabase Storage)
+    if (pathname.startsWith('/uploads/')) {
+      const rel = pathname.slice('/uploads/'.length);
+      if (!serveStaticFile(res, config.UPLOADS_DIR, rel)) {
+        res.writeHead(404);
+        res.end('Not found');
+      }
       return;
     }
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      'Connection': 'keep-alive',
-      'X-Accel-Buffering': 'no'
-    });
-    addClient(auth.user.id, res);
-    return;
-  }
 
-  // API routes
-  if (pathname.startsWith('/api/')) {
-    try {
-      const body = ['POST', 'PATCH', 'PUT'].includes(method) ? await readJsonBody(req) : {};
-      const ctx = {
-        method,
-        pathname,
-        query: url.searchParams,
-        req,
-        res,
-        body,
-        clientIp,
-        sendJson: (status, data) => {
-          sendJson(res, status, data);
-          return true;
-        }
-      };
-
-      const handled =
-        (await handleMetaRoutes(ctx)) ||
-        (await handleAuthRoutes(ctx)) ||
-        (await handleListingsRoutes(ctx)) ||
-        (await handleChatRoutes(ctx)) ||
-        (await handleUsersRoutes(ctx)) ||
-        (await handleNotificationRoutes(ctx)) ||
-        (await handleReportRoutes(ctx)) ||
-        (await handleAdminRoutes(ctx));
-
-      if (!handled) {
-        sendJson(res, 404, { error: 'المسار غير موجود' });
+    // Real-time Server-Sent Events stream
+    if (method === 'GET' && pathname === '/api/events') {
+      const auth = await getAuthUser(req);
+      if (!auth) {
+        res.writeHead(401);
+        res.end('Unauthorized');
+        return;
       }
-    } catch (err) {
-      const status = err.status || 500;
-      if (status >= 500) console.error('[API ERROR]', method, pathname, err);
-      sendJson(res, status, { error: err.status ? err.message : 'حدث خطأ في الخادم، يرجى المحاولة لاحقاً' });
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no'
+      });
+      addClient(auth.user.id, res);
+      return;
     }
-    return;
-  }
 
-  // Static frontend files + SPA fallback
-  const rel = pathname === '/' ? 'index.html' : pathname.slice(1);
-  if (serveStaticFile(res, config.PUBLIC_DIR, rel)) return;
-  if (!path.extname(rel)) {
-    serveStaticFile(res, config.PUBLIC_DIR, 'index.html');
-    return;
-  }
-  res.writeHead(404);
-  res.end('Not found');
-});
+    // API routes
+    if (pathname.startsWith('/api/')) {
+      try {
+        const body = ['POST', 'PATCH', 'PUT'].includes(method) ? await readJsonBody(req) : {};
+        const ctx = {
+          method,
+          pathname,
+          query: url.searchParams,
+          req,
+          res,
+          body,
+          clientIp,
+          sendJson: (status, data) => {
+            sendJson(res, status, data);
+            return true;
+          }
+        };
 
-server.listen(config.PORT, config.HOST, () => {
-  console.log(`سوق عين الملح يعمل الآن على: http://localhost:${config.PORT}`);
-});
+        const handled =
+          (await handleMetaRoutes(ctx)) ||
+          (await handleAuthRoutes(ctx)) ||
+          (await handleListingsRoutes(ctx)) ||
+          (await handleChatRoutes(ctx)) ||
+          (await handleUsersRoutes(ctx)) ||
+          (await handleNotificationRoutes(ctx)) ||
+          (await handleReportRoutes(ctx)) ||
+          (await handleAdminRoutes(ctx));
+
+        if (!handled) sendJson(res, 404, { error: 'المسار غير موجود' });
+      } catch (err) {
+        const status = err.status || 500;
+        if (status >= 500) console.error('[API ERROR]', method, pathname, err);
+        sendJson(res, status, { error: err.status ? err.message : 'حدث خطأ في الخادم، يرجى المحاولة لاحقاً' });
+      }
+      return;
+    }
+
+    const rel = pathname === '/' ? 'index.html' : pathname.slice(1);
+    if (serveStaticFile(res, config.PUBLIC_DIR, rel)) return;
+    if (!path.extname(rel)) {
+      serveStaticFile(res, config.PUBLIC_DIR, 'index.html');
+      return;
+    }
+    res.writeHead(404);
+    res.end('Not found');
+  });
+
+  server.listen(config.PORT, config.HOST, () => {
+    const mode = config.USE_SUPABASE ? 'Supabase (Permanent Free Cloud)' : 'SQLite (Local)';
+    console.log(`سوق عين الملح يعمل الآن [${mode}] على: http://localhost:${config.PORT}`);
+  });
+}
+
+boot();

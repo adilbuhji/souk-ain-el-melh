@@ -1,4 +1,4 @@
-const { getDb, uid } = require('../db');
+const repo = require('../repo');
 const {
   hashPassword, verifyPassword, createSession, destroySession,
   extractToken, setSessionCookie, clearSessionCookie, sanitizeUser,
@@ -12,9 +12,7 @@ const { checkRateLimit } = require('../ratelimit');
 
 async function handleAuthRoutes(ctx) {
   const { method, pathname, req, res, body, clientIp } = ctx;
-  const db = getDb();
 
-  // POST /api/auth/register
   if (method === 'POST' && pathname === '/api/auth/register') {
     const rl = checkRateLimit(`reg:${clientIp}`, 10, 10 * 60 * 1000);
     if (!rl.allowed) throw httpError(429, 'محاولات كثيرة، يرجى الانتظار قليلاً');
@@ -47,33 +45,30 @@ async function handleAuthRoutes(ctx) {
       phone = p;
     }
 
-    if (email && db.prepare('SELECT id FROM users WHERE email = ?').get(email)) {
+    if (email && await repo.getUserByIdentifier('email', email)) {
       throw httpError(409, 'هذا البريد الإلكتروني مسجل مسبقاً');
     }
-    if (phone && db.prepare('SELECT id FROM users WHERE phone = ?').get(phone)) {
+    if (phone && await repo.getUserByIdentifier('phone', phone)) {
       throw httpError(409, 'رقم الهاتف هذا مسجل مسبقاً');
     }
 
     let avatarUrl = null;
     if (body.avatar && typeof body.avatar === 'string' && body.avatar.startsWith('data:image/')) {
-      avatarUrl = saveDataUrlImage(body.avatar, 'avatars');
+      avatarUrl = await saveDataUrlImage(body.avatar, 'avatars');
     }
 
-    const userId = uid('usr');
+    const userId = repo.uid('usr');
     const { hash, salt } = hashPassword(password);
-    db.prepare(`
-      INSERT INTO users (id, name, avatar_url, email, phone, show_phone, password_hash, password_salt, role, region)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user', ?)
-    `).run(userId, name, avatarUrl, email, phone, showPhone, hash, salt, region);
+    const user = await repo.createUser({
+      id: userId, name, avatar_url: avatarUrl, email, phone,
+      show_phone: showPhone, password_hash: hash, password_salt: salt, role: 'user', region
+    });
 
-    const session = createSession(userId);
+    const session = await createSession(userId);
     setSessionCookie(res, session.token);
-
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
     return ctx.sendJson(201, { user: sanitizeUser(user, true), token: session.token });
   }
 
-  // POST /api/auth/login
   if (method === 'POST' && pathname === '/api/auth/login') {
     const rl = checkRateLimit(`login:${clientIp}`, 15, 5 * 60 * 1000);
     if (!rl.allowed) throw httpError(429, 'محاولات دخول كثيرة، يرجى المحاولة بعد دقائق');
@@ -85,7 +80,7 @@ async function handleAuthRoutes(ctx) {
     }
 
     const col = det.type === 'email' ? 'email' : 'phone';
-    const user = db.prepare(`SELECT * FROM users WHERE ${col} = ?`).get(det.value);
+    const user = await repo.getUserByIdentifier(col, det.value);
     if (!user || !verifyPassword(password, user.password_hash, user.password_salt)) {
       throw httpError(401, 'بيانات الدخول غير صحيحة');
     }
@@ -93,41 +88,30 @@ async function handleAuthRoutes(ctx) {
       throw httpError(403, user.ban_reason ? `تم حظر حسابك: ${user.ban_reason}` : 'تم حظر هذا الحساب من قِبل الإدارة');
     }
 
-    const session = createSession(user.id);
+    const session = await createSession(user.id);
     setSessionCookie(res, session.token);
     return ctx.sendJson(200, { user: sanitizeUser(user, true), token: session.token });
   }
 
-  // POST /api/auth/logout
   if (method === 'POST' && pathname === '/api/auth/logout') {
-    destroySession(extractToken(req));
+    await destroySession(extractToken(req));
     clearSessionCookie(res);
     return ctx.sendJson(200, { ok: true });
   }
 
-  // GET /api/auth/me
   if (method === 'GET' && pathname === '/api/auth/me') {
-    const auth = getAuthUser(req);
+    const auth = await getAuthUser(req);
     if (!auth) return ctx.sendJson(200, { user: null });
-    const unreadRow = db.prepare(`
-      SELECT COUNT(*) as cnt
-      FROM messages m
-      JOIN conversations c ON c.id = m.conversation_id
-      WHERE (c.buyer_id = ? OR c.seller_id = ?) AND m.sender_id != ? AND m.is_read = 0
-    `).get(auth.user.id, auth.user.id, auth.user.id);
-    const notifRow = db.prepare(`
-      SELECT COUNT(*) as cnt FROM notifications WHERE user_id = ? AND is_read = 0
-    `).get(auth.user.id);
+    const unread = await repo.getUnreadCounts(auth.user.id);
     return ctx.sendJson(200, {
       user: sanitizeUser(auth.user, true),
-      unread_messages: unreadRow ? unreadRow.cnt : 0,
-      unread_notifications: notifRow ? notifRow.cnt : 0
+      unread_messages: unread.messages,
+      unread_notifications: unread.notifications
     });
   }
 
-  // PATCH /api/auth/me
   if (method === 'PATCH' && pathname === '/api/auth/me') {
-    const user = requireAuth(req);
+    const user = await requireAuth(req);
     const name = body.name !== undefined ? cleanText(body.name, 50) : user.name;
     const region = body.region !== undefined ? cleanText(body.region, 80) : user.region;
     const bio = body.bio !== undefined ? cleanText(body.bio, 300) : user.bio;
@@ -144,8 +128,8 @@ async function handleAuthRoutes(ctx) {
       } else {
         const norm = normalizePhone(cleaned);
         if (!isValidPhone(norm)) throw httpError(400, 'رقم الهاتف غير صالح');
-        const exists = db.prepare('SELECT id FROM users WHERE phone = ? AND id != ?').get(norm, user.id);
-        if (exists) throw httpError(409, 'رقم الهاتف مستخدم في حساب آخر');
+        const exists = await repo.getUserByIdentifier('phone', norm);
+        if (exists && exists.id !== user.id) throw httpError(409, 'رقم الهاتف مستخدم في حساب آخر');
         phone = norm;
       }
     }
@@ -158,34 +142,30 @@ async function handleAuthRoutes(ctx) {
         email = null;
       } else {
         if (!isValidEmail(cleaned)) throw httpError(400, 'البريد الإلكتروني غير صالح');
-        const exists = db.prepare('SELECT id FROM users WHERE email = ? AND id != ?').get(cleaned, user.id);
-        if (exists) throw httpError(409, 'البريد الإلكتروني مستخدم في حساب آخر');
+        const exists = await repo.getUserByIdentifier('email', cleaned);
+        if (exists && exists.id !== user.id) throw httpError(409, 'البريد الإلكتروني مستخدم في حساب آخر');
         email = cleaned;
       }
     }
 
     let avatarUrl = user.avatar_url;
     if (body.remove_avatar) {
-      deleteLocalUpload(user.avatar_url);
+      await deleteLocalUpload(user.avatar_url);
       avatarUrl = null;
     } else if (body.avatar && typeof body.avatar === 'string' && body.avatar.startsWith('data:image/')) {
-      const saved = saveDataUrlImage(body.avatar, 'avatars');
-      deleteLocalUpload(user.avatar_url);
+      const saved = await saveDataUrlImage(body.avatar, 'avatars');
+      await deleteLocalUpload(user.avatar_url);
       avatarUrl = saved;
     }
 
-    db.prepare(`
-      UPDATE users SET name = ?, region = ?, bio = ?, phone = ?, email = ?, show_phone = ?, avatar_url = ?
-      WHERE id = ?
-    `).run(name, region, bio, phone, email, showPhone, avatarUrl, user.id);
-
-    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+    const updated = await repo.updateUser(user.id, {
+      name, region, bio, phone, email, show_phone: showPhone, avatar_url: avatarUrl
+    });
     return ctx.sendJson(200, { user: sanitizeUser(updated, true) });
   }
 
-  // POST /api/auth/change-password
   if (method === 'POST' && pathname === '/api/auth/change-password') {
-    const user = requireAuth(req);
+    const user = await requireAuth(req);
     const currentPassword = String(body.current_password || '');
     const newPassword = String(body.new_password || '');
     if (!verifyPassword(currentPassword, user.password_hash, user.password_salt)) {
@@ -195,7 +175,7 @@ async function handleAuthRoutes(ctx) {
       throw httpError(400, 'كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل');
     }
     const { hash, salt } = hashPassword(newPassword);
-    db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?').run(hash, salt, user.id);
+    await repo.updateUser(user.id, { password_hash: hash, password_salt: salt });
     return ctx.sendJson(200, { ok: true });
   }
 

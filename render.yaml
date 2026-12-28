@@ -2,25 +2,23 @@ services:
   - type: web
     name: souk-ain-el-melh
     runtime: docker
-    plan: starter
+    plan: free
     region: frankfurt
     healthCheckPath: /api/meta
     autoDeploy: true
-    disk:
-      name: souk-data
-      mountPath: /var/data
-      sizeGB: 2
     envVars:
       - key: NODE_ENV
         value: production
       - key: HOST
         value: 0.0.0.0
-      - key: DB_PATH
-        value: /var/data/souq.db
-      - key: UPLOADS_DIR
-        value: /var/data/uploads
       - key: COOKIE_SECURE
         value: "true"
+      - key: SUPABASE_BUCKET
+        value: souq-uploads
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
       - key: ADMIN_NAME
         sync: false
       - key: ADMIN_IDENTIFIER
