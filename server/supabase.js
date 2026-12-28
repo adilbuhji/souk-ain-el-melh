@@ -3,11 +3,13 @@ const config = require('./config');
 const { httpError } = require('./validation');
 
 function baseHeaders(extra = {}) {
-  return {
-    apikey: config.SUPABASE_SERVICE_ROLE_KEY,
-    Authorization: `Bearer ${config.SUPABASE_SERVICE_ROLE_KEY}`,
-    ...extra
-  };
+  const key = config.SUPABASE_SERVICE_ROLE_KEY;
+  const headers = { apikey: key, ...extra };
+  // New Supabase secret keys (sb_secret_*) are not JWTs and must only be sent in `apikey`
+  if (!key.startsWith('sb_')) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  return headers;
 }
 
 function buildQuery(table, query = {}) {

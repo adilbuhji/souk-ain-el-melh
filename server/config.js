@@ -19,7 +19,11 @@ function loadEnvFile() {
 loadEnvFile();
 
 const ROOT_DIR = path.join(__dirname, '..');
-const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
+const SUPABASE_URL = (process.env.SUPABASE_URL || '')
+  .trim()
+  .replace(/\/+$/, '')
+  .replace(/\/rest\/v1$/i, '')
+  .replace(/\/+$/, '');
 const SUPABASE_SERVICE_ROLE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
 const SUPABASE_BUCKET = (process.env.SUPABASE_BUCKET || 'souq-uploads').trim();
 
